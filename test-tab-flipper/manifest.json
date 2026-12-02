@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Flipper (test only)",
+  "version": "1.0.0",
+  "description": "TEST TOOL: when the browser starts, switches between two tabs 4 times a second for 20 seconds and reports if any other tab grabbed focus. Remove after testing.",
+  "permissions": ["tabs"],
+  "background": { "service_worker": "background.js" }
+}

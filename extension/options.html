@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Outlook Stay Signed In</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      --bg: #f5f6f8; --card: #fff; --text: #1b1d21; --muted: #5f6672; --line: #dfe2e7;
+      --accent: #0f6cbd; --accent-text: #fff; --ok: #107c41; --warn: #b45309;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #16181c; --card: #1f2227; --text: #e8eaed; --muted: #9aa0a9; --line: #333840;
+        --accent: #4aa3f0; --accent-text: #0b0d10; --ok: #4cc27f; --warn: #f0a24a; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+    main { max-width: 560px; margin: 40px auto; padding: 0 16px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 24px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+    .card h2 { font-size: 15px; margin: 0 0 14px; }
+    label.field { display: block; margin-bottom: 14px; }
+    label.field span { display: block; font-weight: 600; margin-bottom: 4px; }
+    input[type=email], input[type=password], input[type=url] {
+      width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--bg); color: var(--text); font: inherit; }
+    input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .hint { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+    .check { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+    .check input { margin-top: 3px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line);
+      background: var(--card); color: var(--text); cursor: pointer; }
+    button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+    #status { font-weight: 600; }
+    #status.ok { color: var(--ok); } #status.warn { color: var(--warn); }
+    #last { color: var(--muted); font-size: 12.5px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Outlook Stay Signed In</h1>
+  <p class="sub">Signs you in to Outlook when your browser starts and whenever Microsoft asks.</p>
+
+  <form id="form" class="card" autocomplete="off">
+    <h2>Your Microsoft account</h2>
+    <label class="field"><span>Email</span>
+      <input type="email" id="email" required placeholder="you@example.com" />
+    </label>
+    <label class="field"><span>Password</span>
+      <input type="password" id="password" placeholder="" autocomplete="new-password" />
+      <div class="hint" id="pwHint">Stored encrypted inside this extension. It is only sent to Microsoft's sign-in pages.</div>
+    </label>
+    <label class="field"><span>Outlook address (work/school or personal)</span>
+      <input type="url" id="outlookUrl" required list="outlookUrls" />
+      <datalist id="outlookUrls">
+        <option value="https://outlook.cloud.microsoft/mail/">Work or school</option>
+        <option value="https://outlook.live.com/mail/">Personal (outlook.com, hotmail, live)</option>
+      </datalist>
+      <div class="hint">Work or school account: https://outlook.cloud.microsoft/mail/<br>Personal account (outlook.com, hotmail, live): https://outlook.live.com/mail/<br>Pick one from the suggestions or paste your own address.</div>
+    </label>
+
+    <h2 style="margin-top:18px">Behaviour</h2>
+    <label class="check"><input type="checkbox" id="enabled" /> <span>Auto sign-in is on</span></label>
+    <label class="check"><input type="checkbox" id="signInOnStartup" /> <span>Sign in when the browser starts (in a hidden background tab that closes itself)</span></label>
+    <label class="check"><input type="checkbox" id="staySignedIn" /> <span>Answer "Yes" to "Stay signed in?"</span></label>
+
+    <div class="row" style="margin-top:16px">
+      <button type="submit" class="primary">Save</button>
+      <button type="button" id="test">Open Outlook now</button>
+      <button type="button" id="forget">Forget password</button>
+      <span id="status"></span>
+    </div>
+  </form>
+
+  <div class="card">
+    <h2>Last activity</h2>
+    <div id="last">Nothing yet.</div>
+  </div>
+</main>
+<script src="options.js"></script>
+</body>
+</html>

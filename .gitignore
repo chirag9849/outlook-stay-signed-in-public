@@ -1,0 +1,36 @@
+# secrets
+*.key
+*.pem
+*.jks
+*.keystore
+key.properties
+secrets*.toml
+!secrets*.example.toml
+*token*.json
+*client_secret*.json
+.env
+.env.*
+!.env.example
+# build output
+build/
+dist/
+out/
+obj/
+bin/
+*.apk
+*.zip
+*.exe
+*.crx
+__pycache__/
+*.pyc
+# re-downloadable
+.venv/
+venv/
+node_modules/
+models/
+.wrangler/
+# misc
+*.bak*
+.claude/settings.local.json
+# owner notes
+COST-REPORT*
