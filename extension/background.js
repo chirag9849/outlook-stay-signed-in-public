@@ -50,7 +50,13 @@ async function getKey() {
   return key;
 }
 
-const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+// Built in pieces: spreading a very long password into one call would overflow the stack.
+function toB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 async function encrypt(text) {
@@ -75,9 +81,34 @@ async function decrypt(blob) {
 
 // ---------- settings ----------
 
+// One line for the "Last activity" box on the settings page.
+const note = (text) => chrome.storage.local.set({ lastEvent: { at: new Date().toISOString(), text } });
+
+// While sign-in is paused after a rejected password, the toolbar icon shows "!" and
+// its tooltip says why, so the pause is never silent. Nothing shows otherwise.
+async function showPause() {
+  const { rejected } = await chrome.storage.local.get("rejected");
+  await chrome.action.setBadgeText({ text: rejected ? "!" : "" });
+  if (rejected) await chrome.action.setBadgeBackgroundColor({ color: "#b91c1c" });
+  await chrome.action.setTitle({
+    title: rejected
+      ? "Outlook Stay Signed In: paused, Microsoft rejected the saved password. Click to open settings and save the new one."
+      : "Outlook Stay Signed In: settings",
+  });
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && "rejected" in changes) showPause().catch(() => {});
+});
+
 async function loadSettings() {
-  const stored = await chrome.storage.local.get(["settings", "secret"]);
-  return { settings: { ...DEFAULTS, ...(stored.settings || {}) }, secret: stored.secret || null };
+  const stored = await chrome.storage.local.get(["settings", "secret", "rejected"]);
+  return {
+    settings: { ...DEFAULTS, ...(stored.settings || {}) },
+    // After Microsoft rejects the saved password, act as if none is saved until a new
+    // one is saved (or it is forgotten), so the rejected one is never sent again.
+    secret: stored.rejected ? null : stored.secret || null,
+    rejected: stored.rejected || null,
+  };
 }
 
 // ---------- sign in when the browser starts ----------
@@ -119,7 +150,11 @@ async function signInOnStartup() {
   if (startupRunning) return;
   startupRunning = true;
   try {
-    const { settings, secret } = await loadSettings();
+    const { settings, secret, rejected } = await loadSettings();
+    if (settings.enabled && settings.signInOnStartup && rejected) {
+      await note("Start-up sign-in skipped: paused because Microsoft rejected the saved password. Save the new one here.");
+      return;
+    }
     if (!settings.enabled || !settings.signInOnStartup || !settings.email || !secret) return;
 
     let target;
@@ -166,18 +201,21 @@ async function signInOnStartup() {
     if (r1 === "ok") {
       if (returnTo != null) await chrome.tabs.update(returnTo, { active: true }).catch(() => {});
       await chrome.tabs.remove(hidden.id).catch(() => {});
+      await note("Signed in when the browser started (hidden tab, now closed).");
       return done();
     }
     if (r1 === "failed") return; // shown on screen with Microsoft's message
     await chrome.tabs.remove(hidden.id).catch(() => {}); // stalled: try the popup
 
     // 2. Fallback: small corner popup that doesn't take focus.
-    const popup = await chrome.windows.create({
-      url: target.href,
-      type: "popup",
-      focused: false,
-      ...(await cornerOfScreen(460, 560)),
-    });
+    const popupOptions = { url: target.href, type: "popup", focused: false };
+    let popup;
+    try {
+      popup = await chrome.windows.create({ ...popupOptions, ...(await cornerOfScreen(460, 560)) });
+    } catch {
+      // The corner was off the screen (browser window partly off-screen): let the browser place it.
+      popup = await chrome.windows.create({ ...popupOptions, width: 460, height: 560 });
+    }
     const tabId = popup.tabs?.[0]?.id;
     if (tabId == null) return;
     autoTabId = tabId;
@@ -188,9 +226,12 @@ async function signInOnStartup() {
     });
     if (r2 === "ok") {
       await chrome.windows.remove(popup.id).catch(() => {});
+      await note("Signed in when the browser started (corner window, now closed).");
       done();
     }
     // If it failed, the popup stays open and focused so Microsoft's message is visible.
+  } catch (e) {
+    await note("Start-up sign-in stopped: " + String(e?.message || e).slice(0, 150)).catch(() => {});
   } finally {
     autoTabId = null;
     startupRunning = false;
@@ -279,7 +320,9 @@ async function watchSignIn(tabId, outlookHost, { stallMs, onStall, show }) {
       if (LOGIN_HOSTS.has(host)) {
         sawLogin = true;
         settled = 0;
-      } else if (host === outlookHost && t.status === "complete") {
+      } else if ((host === outlookHost || OUTLOOK_HOSTS.has(host)) && t.status === "complete") {
+        // Any Outlook address counts: Microsoft forwards some of them to another
+        // (for example outlook.office.com to outlook.cloud.microsoft).
         settled++;
         // Outlook can bounce to sign-in shortly after loading, so wait a bit
         // longer if we haven't seen the sign-in page yet. (Ticks are 0.5s.)
@@ -305,12 +348,14 @@ async function watchSignIn(tabId, outlookHost, { stallMs, onStall, show }) {
 }
 
 chrome.runtime.onStartup.addListener(() => {
+  showPause().catch(() => {});
   // A short pause so the browser has restored its windows and tabs first.
   setTimeout(signInOnStartup, 1000);
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install") chrome.runtime.openOptionsPage();
+  showPause().catch(() => {});
 });
 
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
@@ -425,12 +470,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     if (msg?.type === "getCredentials") {
       if (!senderIsLoginPage(sender)) return sendResponse({ ok: false });
-      const { settings, secret } = await loadSettings();
+      const { settings, secret, rejected } = await loadSettings();
+      if (settings.enabled && rejected) return sendResponse({ ok: false, paused: true });
       if (!settings.enabled || !settings.email || !secret) return sendResponse({ ok: false });
+      let password;
+      try {
+        password = await decrypt(secret);
+      } catch {
+        // The key that encrypted it is gone (extension data cleared or the profile moved).
+        await note("The saved password can't be read any more. Enter it again and click Save.");
+        return sendResponse({ ok: false, unreadable: true });
+      }
       return sendResponse({
         ok: true,
         email: settings.email,
-        password: await decrypt(secret),
+        password,
         staySignedIn: settings.staySignedIn,
         guardTyping: sender.tab?.id != null && sender.tab.id === autoTabId,
       });
@@ -438,9 +492,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     if (msg?.type === "getSettings") {
       if (!senderIsOptionsPage(sender)) return sendResponse({ ok: false });
-      const { settings, secret } = await loadSettings();
+      const { settings, secret, rejected } = await loadSettings();
       const { lastEvent } = await chrome.storage.local.get("lastEvent");
-      return sendResponse({ ok: true, settings, hasPassword: !!secret, lastEvent: lastEvent || null });
+      return sendResponse({ ok: true, settings, hasPassword: !!secret, rejected, lastEvent: lastEvent || null });
     }
 
     if (msg?.type === "saveSettings") {
@@ -449,25 +503,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       for (const k of Object.keys(DEFAULTS)) if (k in msg.settings) next[k] = msg.settings[k];
       next.email = String(next.email || "").trim();
       const update = { settings: next };
-      if (typeof msg.password === "string" && msg.password.length) update.secret = await encrypt(msg.password);
+      if (typeof msg.password === "string" && msg.password.length) {
+        update.secret = await encrypt(msg.password);
+        await chrome.storage.local.remove("rejected"); // a new password ends the pause
+      }
       await chrome.storage.local.set(update);
       return sendResponse({ ok: true });
     }
 
     if (msg?.type === "forgetPassword") {
       if (!senderIsOptionsPage(sender)) return sendResponse({ ok: false });
-      await chrome.storage.local.remove("secret");
+      await chrome.storage.local.remove(["secret", "rejected"]);
       return sendResponse({ ok: true });
     }
 
     if (msg?.type === "openOutlookNow") {
       if (!senderIsOptionsPage(sender)) return sendResponse({ ok: false });
-      const { settings } = await loadSettings();
+      const { settings, secret, rejected } = await loadSettings();
+      // Say so when nothing will sign in, instead of promising the inbox.
+      const notReady = !settings.enabled
+        ? "auto sign-in is off."
+        : rejected
+          ? "it is paused because Microsoft rejected the saved password. Enter the new one and click Save."
+          : !settings.email || !secret
+            ? "no email or password is saved yet."
+            : "";
       await chrome.tabs.create({ url: settings.outlookUrl, active: true });
-      await chrome.storage.local.set({
-        lastEvent: { at: new Date().toISOString(), text: `Opened ${settings.outlookUrl} from settings.` },
-      });
-      return sendResponse({ ok: true });
+      await note(`Opened ${settings.outlookUrl} from settings.` + (notReady ? ` Not signing in: ${notReady}` : ""));
+      return sendResponse({ ok: true, notReady });
     }
 
     if (msg?.type === "state") {
@@ -484,6 +547,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return sendResponse(await handleStuck(msg, sender));
     }
 
+    if (msg?.type === "passwordRejected") {
+      if (!senderIsLoginPage(sender)) return sendResponse({ ok: false });
+      // The page's own note (sent as a "log" message) goes to Last activity.
+      await chrome.storage.local.set({ rejected: { at: new Date().toISOString() } });
+      return sendResponse({ ok: true });
+    }
+
     if (msg?.type === "log") {
       if (!senderIsLoginPage(sender)) return sendResponse({ ok: false });
       await chrome.storage.local.set({
@@ -493,6 +563,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     sendResponse({ ok: false });
-  })();
+  })().catch((e) => {
+    // Always answer, so a page never waits for ever; the settings page shows the reason.
+    try {
+      sendResponse({ ok: false, error: String(e?.message || e).slice(0, 150) });
+    } catch {}
+  });
   return true; // async response
 });

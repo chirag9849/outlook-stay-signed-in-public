@@ -1,6 +1,11 @@
 const r = JSON.parse(decodeURIComponent(location.hash.slice(1) || "{}"));
 const stolen = (r.otherTabGotFocus || []).length + (r.otherWindowGotFocus || []).length;
 const v = document.getElementById("verdict");
+if (r.skipped) {
+  v.textContent = "Not run";
+  document.getElementById("summary").textContent = r.skipped;
+  throw new Error("test not run");
+}
 if (r.flips === undefined) {
   v.textContent = "No result yet";
   document.getElementById("summary").textContent =

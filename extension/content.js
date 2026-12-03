@@ -1,8 +1,9 @@
 // Outlook Stay Signed In: runs on Microsoft sign-in pages only.
 // Watches the page, works out which step of the sign-in it is on, and does
 // that one step: pick your account, type your email, type your password,
-// or answer "Yes" to "Stay signed in?". It never touches MFA prompts and
-// stops after a wrong-password error so it can't lock your account.
+// or answer "Yes" to "Stay signed in?". It never touches MFA prompts. When
+// Microsoft says the saved password is wrong, it pauses in every tab until you
+// save the new password, so it can't lock your account.
 
 (() => {
   if (window.__ossLoaded) return;
@@ -11,14 +12,23 @@
   const TAG = "[Outlook Stay Signed In]";
   const POLL_MS = 600;
   const GIVE_UP_AFTER_MS = 3 * 60 * 1000;
+  const MFA_WAIT_MS = 5 * 60 * 1000; // same as the background's wait for a phone approval
   const MAX_PASSWORD_TRIES = 2; // per 10 minutes, per tab
   const TRY_WINDOW_MS = 10 * 60 * 1000;
+  // Microsoft's wording for a wrong password (work and personal accounts). Only this
+  // wording, on the password step, right after this tab sent the password, pauses
+  // auto sign-in. Any other error stops this tab only, as before.
+  // "wrong" counts only next to "password": "...your account. Something went wrong." is
+  // not a rejected password and must never pause.
+  const REJECTED_TEXT =
+    /\b(password|account)\b.{0,60}\b(incorrect|not correct|isn't correct)\b|\bpassword\b.{0,60}\bwrong\b|\b(incorrect|wrong) password\b/i;
+  const REJECTED_WITHIN_MS = 2 * 60 * 1000;
 
   let creds = null;
   let lastActionKey = "";
   let lastActionAt = 0;
   let stopped = false;
-  const startedAt = Date.now();
+  let giveUpAt = Date.now() + GIVE_UP_AFTER_MS;
 
   // ---------- helpers ----------
 
@@ -186,11 +196,29 @@
 
   // ---------- step detection ----------
 
+  const ERROR_SEL = "#passwordError, #usernameError, #idTD_Error, .alert-error, [id$='Error'], [role='alert']";
   function findError() {
-    const el = $all(
-      "#passwordError, #usernameError, #idTD_Error, .alert-error, [id$='Error'], [role='alert']"
-    ).find((e) => visible(e) && textOf(e).length > 3);
+    const el = $all(ERROR_SEL).find((e) => visible(e) && textOf(e).length > 3);
     return el ? textOf(el) : "";
+  }
+  // Every error or notice on the page, as text.
+  const allErrors = () => $all(ERROR_SEL).filter((e) => visible(e) && textOf(e).length > 3).map(textOf);
+
+  // The notices already on the page when this tab typed the password. Only a message that
+  // came AFTER the password can be Microsoft rejecting it: a notice that was there before
+  // ("Your password expires in 5 days...") must never pause sign-in, however slow
+  // Microsoft is to answer.
+  function noteAlertsAtFill() {
+    try {
+      sessionStorage.setItem("__oss_pw_alerts", JSON.stringify(allErrors()));
+    } catch {}
+  }
+  function alertsAtFill() {
+    try {
+      return JSON.parse(sessionStorage.getItem("__oss_pw_alerts") || "[]");
+    } catch {
+      return [];
+    }
   }
 
   function isMfa() {
@@ -221,11 +249,37 @@
   const passwordInput = () =>
     firstVisible("input[name='passwd'], input#i0118, input[type='password']");
 
+  const identityEl = () =>
+    firstVisible("#displayName, .identity, [data-testid='identityBanner'], #userDisplayName, [data-testid='identity']");
+
   function shownIdentity() {
-    const el = firstVisible(
-      "#displayName, .identity, [data-testid='identityBanner'], #userDisplayName, [data-testid='identity']"
-    );
+    const el = identityEl();
     return el ? textOf(el).toLowerCase() : "";
+  }
+
+  // The email addresses in a piece of page text, lower-case. Matching whole addresses
+  // means a saved address never matches a longer one that merely contains it
+  // (extra letters in front, or an extra domain part at the end).
+  // Invisible marks (zero-width spaces, left-to-right marks) are dropped first; an
+  // apostrophe belongs to the address (o'brien@...), quotes and "…" around it do not.
+  function emailsIn(text) {
+    const clean = String(text || "").toLowerCase().replace(/\p{Cf}/gu, "");
+    const found = clean.match(/[\p{L}\p{N}.!#$%&'*+/=?^_`{}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*/gu) || [];
+    return found.map((e) => e.replace(/^'+|'+$/g, ""));
+  }
+  const showsEmail = (text, email) =>
+    emailsIn(text).some((e) => e === email || e === email.replace(/^'+|'+$/g, ""));
+  // The same, for a page element: its whole text, and also each piece of text in it on its
+  // own. Inline pieces with no space between them ("Back" read out to screen readers,
+  // then the address) run together in the whole text; the address alone still matches.
+  function elementShowsEmail(el, email) {
+    if (!el) return false;
+    if (showsEmail(textOf(el), email)) return true;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.data.includes("@") && showsEmail(n.data, email)) return true;
+    }
+    return false;
   }
 
   // ---------- main loop ----------
@@ -233,16 +287,38 @@
   function tick() {
     if (stopped || !creds) return;
     finishAnimationsIfHidden();
-    if (Date.now() - startedAt > GIVE_UP_AFTER_MS) return stop("gave up after 3 minutes on this page.", "warn");
+    if (Date.now() > giveUpAt) return stop("gave up: this page made no progress for a few minutes.", "warn");
 
     const email = creds.email.toLowerCase();
 
     const err = findError();
     if (err && (lastActionKey || passwordTriesRecent().length > 0)) {
+      // Microsoft's wrong-password message, on the password step, just after this tab
+      // sent the password: pause sign-in everywhere, so no other tab and no later
+      // browser start sends the rejected password again.
+      const tries = passwordTriesRecent();
+      const before = alertsAtFill();
+      const rejectedMsg =
+        passwordInput() &&
+        tries.length > 0 &&
+        Date.now() - tries[tries.length - 1] < REJECTED_WITHIN_MS &&
+        allErrors().find((t) => !before.includes(t) && REJECTED_TEXT.test(t));
+      if (rejectedMsg) {
+        try {
+          chrome.runtime.sendMessage({ type: "passwordRejected" });
+        } catch {}
+        return stop(
+          "Microsoft rejected the saved password, so auto sign-in is paused in every tab until you save the new one: “" +
+            rejectedMsg.slice(0, 120) + "”",
+          "error"
+        );
+      }
       return stop("Microsoft showed an error, so auto sign-in paused: “" + err.slice(0, 120) + "”", "error");
     }
 
     if (isMfa()) {
+      // Give the phone approval its full time; the steps after it still get done.
+      giveUpAt = Math.max(giveUpAt, Date.now() + MFA_WAIT_MS);
       guarding = false; // you may need to type a code here
       banner("waiting for you to approve the sign-in (MFA). I don't touch this step.", "warn");
       report("mfa");
@@ -264,13 +340,14 @@
     const pw = passwordInput();
     if (pw) {
       const who = shownIdentity();
-      if (who && !who.includes(email)) {
+      if (who && !elementShowsEmail(identityEl(), email)) {
         return stop("this sign-in is for a different account (" + who + "), so I left it alone.", "warn");
       }
       if (passwordTriesRecent().length >= MAX_PASSWORD_TRIES) {
         return stop("already tried the password twice. Check it in the extension settings.", "error");
       }
       return once("password", () => {
+        noteAlertsAtFill();
         setValue(pw, creds.password);
         notePasswordTry();
         log("filled password");
@@ -299,7 +376,7 @@
       ).filter(visible);
       const mine =
         tiles.find((t) => (t.getAttribute("data-test-id") || "").toLowerCase() === email) ||
-        tiles.find((t) => textOf(t).toLowerCase().includes(email));
+        tiles.find((t) => elementShowsEmail(t, email));
       if (mine) {
         return once("picker", () => {
           log("picked saved account");
@@ -318,8 +395,41 @@
   }
 
   chrome.runtime.sendMessage({ type: "getCredentials" }, (res) => {
-    if (chrome.runtime.lastError || !res?.ok) return; // not set up or switched off
+    if (chrome.runtime.lastError) return;
+    if (res?.paused) {
+      // Paused after Microsoft rejected the saved password: say so on the page, so a
+      // sign-in that no longer happens by itself is never a silent one.
+      return banner(
+        "auto sign-in is paused because Microsoft rejected the saved password. " +
+          "Open this extension's settings (its icon, or Extensions > Details > Extension options) and save the new password.",
+        "error"
+      );
+    }
+    if (res?.unreadable) {
+      // The saved password can't be decrypted (the browser's extension data was cleared
+      // or moved): say so, instead of doing nothing without a word.
+      return banner(
+        "the saved password can't be read any more. Open this extension's settings and save it again.",
+        "error"
+      );
+    }
+    if (!res?.ok) return; // not set up or switched off
     creds = res;
+    // Another tab found the saved password rejected while this page was open (Microsoft's
+    // sign-in can move from step to step without loading a new page): stop here too.
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "local" || !changes.rejected?.newValue || stopped) return;
+        guarding = false;
+        stopped = true;
+        banner(
+          "auto sign-in is paused because Microsoft rejected the saved password. " +
+            "Open this extension's settings and save the new password.",
+          "error"
+        );
+        report("stopped");
+      });
+    } catch {}
     if (res.guardTyping) startTypingGuard();
     tick();
     const timer = setInterval(() => {

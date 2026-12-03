@@ -1,0 +1,61 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Every job runs only in a PUBLIC repository (the public copy). The private repo has
+# almost no Actions minutes left, so a push there starts nothing. Run the same tests
+# by hand there instead (README files in tools/ and tests/e2e/).
+
+jobs:
+  test:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # gitleaks is faked in these tests, so none is installed here.
+      - name: Publish tool and release checks
+        run: python -m unittest discover -s tools -v
+      - name: JavaScript syntax
+        run: for f in extension/*.js test-tab-flipper/*.js tests/e2e/*.js; do node --check "$f"; done
+
+  e2e:
+    # The real extension in Chromium against made-up local sign-in pages (tests/e2e).
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Playwright and its Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: The previous release, for the update-in-place test
+        run: |
+          prev=$(git tag --sort=-v:refname --no-contains HEAD | grep '^v' | head -1 || true)
+          if [ -n "$prev" ] && git cat-file -e "$prev:extension/manifest.json" 2>/dev/null; then
+            mkdir -p "$RUNNER_TEMP/prev"
+            git archive "$prev" extension | tar -x -C "$RUNNER_TEMP/prev"
+            echo "OSS_BASELINE_DIR=$RUNNER_TEMP/prev/extension" >> "$GITHUB_ENV"
+            echo "Update test starts from $prev"
+          fi
+      - name: End-to-end tests
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright
+        run: node tests/e2e/run.js

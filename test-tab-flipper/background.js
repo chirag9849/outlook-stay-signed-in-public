@@ -11,9 +11,20 @@ chrome.runtime.onStartup.addListener(() => setTimeout(run, 500));
 
 async function run() {
   const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"], populate: true });
-  const tabs = (win.tabs || []).filter((t) => !t.pinned || true);
+  const tabs = win.tabs || [];
   const active = tabs.find((t) => t.active);
-  if (!active || tabs.length < 2) return;
+  if (!active || tabs.length < 2) {
+    // Say so instead of doing nothing: most browsers open one new tab at start by default.
+    const skipped =
+      `Not run: ${tabs.length} tab(s) were open when the browser started; the test needs two. ` +
+      "Set the browser to reopen your tabs at start (Settings, On startup, Continue where you left off), " +
+      "open two ordinary tabs, then restart the browser.";
+    await chrome.tabs.create({
+      url: chrome.runtime.getURL("result.html") + "#" + encodeURIComponent(JSON.stringify({ skipped })),
+      active: true,
+    });
+    return;
+  }
   const i = tabs.indexOf(active);
   const other = tabs[i > 0 ? i - 1 : i + 1];
   const pair = new Set([active.id, other.id]);

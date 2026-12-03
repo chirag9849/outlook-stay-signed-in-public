@@ -19,6 +19,19 @@
   let stuckSince = null;
   let asked = false;
 
+  // A "Trying to sign you in" page is a small page with nothing to type in. Outlook
+  // itself (an inbox, a message, a new email) is a large page or has a box you type
+  // in, so on Outlook those words are just words in an email, never a stuck page.
+  // The cheap checks come first: the mail app's text is never read, which keeps
+  // this check from costing CPU on a tab that stays open all day.
+  const MAX_ELEMENTS = 1500;
+  const SHORT_PAGE_CHARS = 600;
+  const ON_LOGIN_HOST = /^login\.(microsoftonline|microsoft|live)\.com$/.test(location.host);
+  const hasTypingArea = () =>
+    !!document.querySelector("[contenteditable]:not([contenteditable='false']), textarea, [role='textbox']");
+  const couldBeStuckHere = () =>
+    ON_LOGIN_HOST || (document.getElementsByTagName("*").length <= MAX_ELEMENTS && !hasTypingArea());
+
   function pageText() {
     const body = document.body;
     if (!body) return "";
@@ -26,13 +39,21 @@
     // Ignore the extension's own "signing you in…" note.
     const banner = document.getElementById("__oss_banner");
     if (banner && banner.innerText) text = text.replace(banner.innerText, "");
-    return text.replace(/\s+/g, " ").trim().slice(0, 300);
+    return text.replace(/\s+/g, " ").trim();
   }
 
   function check() {
     if (asked) return;
-    const text = pageText();
-    const stuck = STUCK_TEXT.test(text) && !SIGN_OUT_TEXT.test(text) && !/logout|logoff|signout/i.test(location.href);
+    if (/logout|logoff|signout/i.test(location.href) || !couldBeStuckHere()) {
+      stuckSince = null;
+      return;
+    }
+    const full = pageText();
+    const text = full.slice(0, 300);
+    const stuck =
+      STUCK_TEXT.test(text) &&
+      (ON_LOGIN_HOST || full.length <= SHORT_PAGE_CHARS) &&
+      !SIGN_OUT_TEXT.test(text);
     if (!stuck) {
       stuckSince = null;
       return;

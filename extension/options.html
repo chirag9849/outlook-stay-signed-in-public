@@ -37,6 +37,7 @@
     #status { font-weight: 600; }
     #status.ok { color: var(--ok); } #status.warn { color: var(--warn); }
     #last { color: var(--muted); font-size: 12.5px; }
+    .hint.warn { color: var(--warn); }
   </style>
 </head>
 <body>
@@ -59,6 +60,7 @@
         <option value="https://outlook.cloud.microsoft/mail/">Work or school</option>
         <option value="https://outlook.live.com/mail/">Personal (outlook.com, hotmail, live)</option>
       </datalist>
+      <div class="hint warn" id="personalHint" hidden>This looks like a personal Microsoft account. Personal accounts usually need https://outlook.live.com/mail/ (see the README).</div>
       <div class="hint">Work or school account: https://outlook.cloud.microsoft/mail/<br>Personal account (outlook.com, hotmail, live): https://outlook.live.com/mail/<br>Pick one from the suggestions or paste your own address.</div>
     </label>
 
